@@ -1,3 +1,7 @@
+
+Programı başlat: https://kaanalici.github.io/ye-il-gelecek/ 
+
+
 # ♻️ Yeşil Gelecek — MediaPipe Nesne Tanıma Oyunu
 
 Telefon kamerasındaki **gerçek nesneleri MediaPipe ile tanıyıp etraflarını çizen** ve nesne **yeşil alana** getirildiğinde **her nesne için +10 puan** veren tek dosyalık kamera oyunu.
