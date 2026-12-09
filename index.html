@@ -1,0 +1,1292 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#05090e">
+<meta name="description" content="Çöp Avcısı: MediaPipe ile gerçek nesneleri tanıyıp yeşil alana getirerek nesne başına 10 puan kazandıran kamera oyunu.">
+<title>Çöp Avcısı — MediaPipe ile Nesne Tanıma Oyunu</title>
+<style>
+  :root{
+    --bg:#05090e;
+    --panel:rgba(10,20,30,.66);
+    --line:rgba(255,255,255,.12);
+    --mint:#5eead4;
+    --green:#4ade80;
+    --green-deep:#16a34a;
+    --amber:#fbbf24;
+    --red:#f87171;
+    --muted:#94a3b8;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;margin:0}
+  body{
+    background:var(--bg);color:#fff;overflow:hidden;
+    font-family:ui-rounded,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    overscroll-behavior:none;
+  }
+  button{font-family:inherit}
+
+  /* ---------- STAGE ---------- */
+  #stage{position:fixed;inset:0;overflow:hidden;touch-action:none;isolation:isolate}
+  #bgFallback{
+    position:absolute;inset:0;z-index:0;
+    background:
+      radial-gradient(80% 65% at 18% 8%, rgba(6,95,70,.55), transparent 62%),
+      radial-gradient(70% 60% at 92% 18%, rgba(12,74,110,.5), transparent 62%),
+      radial-gradient(110% 80% at 50% 105%, #0b1e2a, #05090e 68%);
+  }
+  #cam{
+    position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
+    z-index:1;background:transparent;
+  }
+  #stage.novideo #cam{display:none}
+
+  #vignette{
+    position:absolute;inset:0;z-index:3;pointer-events:none;
+    background:radial-gradient(130% 90% at 50% 40%, transparent 45%, rgba(2,6,10,.55) 100%);
+  }
+
+  /* ---------- DETECTION CANVAS ---------- */
+  #fx{
+    position:absolute;inset:0;width:100%;height:100%;z-index:12;
+    pointer-events:none;
+  }
+
+  /* ---------- GREEN ZONE ---------- */
+  #zone{
+    position:absolute;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));
+    width:min(92vw,560px);height:clamp(112px,17vh,162px);
+    transform:translateX(-50%);
+    border-radius:26px;
+    border:3px dashed rgba(74,222,128,.72);
+    background:linear-gradient(180deg, rgba(34,197,94,.09), rgba(22,163,74,.2));
+    box-shadow:inset 0 0 60px rgba(34,197,94,.1), 0 18px 50px rgba(0,0,0,.35);
+    z-index:8;pointer-events:none;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+    transition:border-color .2s, background .2s, box-shadow .2s;
+    will-change:transform;
+  }
+  #zone::before{
+    content:"";position:absolute;inset:8px;border-radius:18px;
+    border:1px solid rgba(74,222,128,.16);
+  }
+  #zone.scanning{
+    border-style:solid;border-color:#4ade80;
+    background:linear-gradient(180deg, rgba(34,197,94,.18), rgba(22,163,74,.3));
+    box-shadow:inset 0 0 80px rgba(74,222,128,.22), 0 0 42px rgba(74,222,128,.26), 0 18px 50px rgba(0,0,0,.35);
+  }
+  #zone.flash{animation:zoneFlash .55s ease}
+  @keyframes zoneFlash{
+    0%{transform:translateX(-50%) scale(1);filter:brightness(1)}
+    35%{transform:translateX(-50%) scale(1.035);filter:brightness(1.4)}
+    100%{transform:translateX(-50%) scale(1);filter:brightness(1)}
+  }
+  .zone-top{display:flex;align-items:center;gap:10px;font-weight:900;font-size:12px;letter-spacing:2px;color:#bbf7d0;text-transform:uppercase}
+  .zone-ico{font-size:20px;line-height:1;filter:drop-shadow(0 0 10px rgba(74,222,128,.75))}
+  .zone-plus{background:#4ade80;color:#052e1b;border-radius:999px;padding:3px 9px;font-size:11.5px;font-weight:900;letter-spacing:.4px;box-shadow:0 4px 14px rgba(74,222,128,.45)}
+  .zone-sub{font-size:11px;font-weight:700;color:rgba(187,247,208,.72);letter-spacing:.2px}
+  .zone-track{
+    position:absolute;left:16px;right:16px;bottom:12px;height:5px;border-radius:999px;
+    background:rgba(6,78,59,.65);overflow:hidden;opacity:0;transition:opacity .2s;
+  }
+  #zone.scanning .zone-track{opacity:1}
+  #zoneBar{
+    display:block;height:100%;width:0;border-radius:999px;
+    background:linear-gradient(90deg,#86efac,#22c55e);
+    box-shadow:0 0 12px rgba(74,222,128,.85);
+    transition:width .09s linear;
+  }
+
+  /* ---------- HUD ---------- */
+  #hud{
+    position:absolute;inset:0;z-index:28;pointer-events:none;
+    padding:calc(12px + env(safe-area-inset-top)) 14px 0;
+    display:flex;justify-content:space-between;align-items:flex-start;gap:10px;
+    opacity:0;transition:opacity .3s;
+  }
+  body.is-playing #hud{opacity:1}
+  .hud-left,.hud-right{display:flex;flex-direction:column;gap:8px}
+  .hud-left{align-items:flex-start}
+  .hud-right{align-items:flex-end}
+  .stat-card{
+    background:var(--panel);border:1px solid var(--line);border-radius:16px;
+    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+    box-shadow:0 12px 30px rgba(0,0,0,.35);
+  }
+  .score-card{display:flex;flex-direction:column;min-width:98px;padding:8px 15px 9px}
+  .stat-label{font-size:9.5px;letter-spacing:2.2px;color:var(--muted);font-weight:900}
+  #scoreVal{
+    font-size:29px;font-weight:900;line-height:1.05;font-variant-numeric:tabular-nums;
+    background:linear-gradient(135deg,#fff,#a7f3d0);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+  }
+  .timer-pill{
+    display:flex;align-items:center;gap:7px;padding:8px 14px;
+    font-size:16px;font-weight:900;font-variant-numeric:tabular-nums;letter-spacing:.5px;
+  }
+  .timer-pill.danger{
+    color:#fecaca;border-color:rgba(248,113,113,.55);background:rgba(127,29,29,.55);
+    animation:dangerPulse .85s ease-in-out infinite;
+  }
+  @keyframes dangerPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
+  .stat-card.mini{padding:6px 13px;font-size:12px;font-weight:800;color:#cbd5e1}
+  .stat-card.mini b{color:#fff;font-weight:900}
+  .model-chip{font-size:10px;letter-spacing:.4px;color:#a7f3d0;padding:5px 11px}
+
+  #detStatus{
+    position:absolute;left:50%;top:calc(78px + env(safe-area-inset-top));
+    transform:translate(-50%,-6px);z-index:26;pointer-events:none;
+    background:rgba(8,16,24,.62);border:1px solid rgba(148,163,184,.18);
+    border-radius:999px;padding:6px 14px;font-size:11px;font-weight:800;color:#cbd5e1;
+    backdrop-filter:blur(10px);white-space:nowrap;
+    opacity:0;transition:opacity .25s ease, transform .25s ease;
+  }
+  body.is-playing #detStatus{opacity:1;transform:translate(-50%,0)}
+
+  /* ---------- EFFECTS ---------- */
+  .float-score{
+    position:fixed;z-index:61;font-weight:900;font-size:26px;line-height:1;
+    color:#86efac;text-shadow:0 2px 16px rgba(0,0,0,.75), 0 0 22px rgba(74,222,128,.55);
+    transform:translate(-50%,-50%);pointer-events:none;white-space:nowrap;
+    will-change:transform,opacity;
+  }
+  .float-score small{font-size:12px;letter-spacing:.5px;display:block;text-align:center;color:#d9f99d;font-weight:800;margin-top:3px}
+
+  /* ---------- SCREENS ---------- */
+  .screen{
+    position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;text-align:center;
+    padding:calc(22px + env(safe-area-inset-top)) 20px calc(22px + env(safe-area-inset-bottom));
+    overflow-y:auto;overscroll-behavior:contain;
+    background:
+      radial-gradient(120% 90% at 50% 0%, rgba(16,185,129,.2), transparent 55%),
+      radial-gradient(90% 70% at 100% 100%, rgba(59,130,246,.16), transparent 62%),
+      rgba(4,8,12,.9);
+    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+    -webkit-overflow-scrolling:touch;
+  }
+  .screen.hidden{display:none}
+  .screen-inner{width:100%;max-width:540px;margin:auto;display:flex;flex-direction:column;align-items:center}
+
+  .eyebrow{
+    font-size:10.5px;font-weight:900;letter-spacing:1.5px;text-transform:uppercase;
+    color:#a7f3d0;background:rgba(16,185,129,.14);border:1px solid rgba(94,234,212,.25);
+    padding:7px 14px;border-radius:999px;
+  }
+  .logo{
+    margin:13px 0 6px;font-size:clamp(44px,14.5vw,74px);line-height:.9;font-weight:900;
+    letter-spacing:-2.5px;
+    background:linear-gradient(135deg,#d1fae5 0%,#34d399 42%,#22d3ee 100%);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+    filter:drop-shadow(0 14px 34px rgba(52,211,153,.32));
+  }
+  .logo span{display:block}
+  .lead{margin:12px auto 22px;max-width:440px;color:#cbd5e1;font-size:14px;line-height:1.55;font-weight:500}
+  .lead strong{color:#86efac;font-weight:900}
+  .btn{
+    width:100%;max-width:350px;border:0;border-radius:16px;cursor:pointer;
+    padding:15px 20px;font-size:16px;font-weight:900;letter-spacing:.2px;
+    display:inline-flex;align-items:center;justify-content:center;gap:9px;
+    transition:transform .12s ease, box-shadow .2s ease, background .2s ease;
+    -webkit-user-select:none;user-select:none;
+  }
+  .btn:active{transform:scale(.965)}
+  .btn.primary{
+    background:linear-gradient(135deg,#34d399,#059669 55%,#0d9488);
+    color:#03221a;box-shadow:0 16px 36px rgba(16,185,129,.36), 0 0 0 1px rgba(255,255,255,.18) inset;
+  }
+  .btn.big{font-size:17px;padding:17px 22px}
+  .btn.ghost{
+    margin-top:10px;background:rgba(148,163,184,.1);color:#e2e8f0;
+    border:1px solid rgba(148,163,184,.28);font-size:14.5px;font-weight:800;box-shadow:none;
+  }
+  .btn.ghost:active{background:rgba(148,163,184,.18)}
+  .btn.small{max-width:230px;padding:11px 16px;font-size:13px;margin-top:22px}
+  .micro{font-size:11.5px;color:#94a3b8;margin:11px 0 0;line-height:1.45}
+  .hidden{display:none!important}
+
+  .howto{display:flex;gap:8px;width:100%;max-width:380px;margin:22px 0 14px}
+  .howto div{
+    flex:1;background:rgba(148,163,184,.08);border:1px solid var(--line);
+    border-radius:14px;padding:10px 6px;font-size:10.5px;font-weight:800;color:#cbd5e1;
+    display:flex;flex-direction:column;align-items:center;gap:7px;line-height:1.25;
+  }
+  .howto span{
+    width:22px;height:22px;border-radius:50%;display:grid;place-items:center;
+    background:rgba(94,234,212,.16);color:#5eead4;font-size:11px;font-weight:900;
+    border:1px solid rgba(94,234,212,.3);
+  }
+  .safety{
+    max-width:440px;margin-top:6px;font-size:11.5px;line-height:1.5;color:#fde68a;
+    background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.26);
+    border-radius:14px;padding:11px 14px;text-align:left;
+  }
+  .safety b{color:#fbbf24}
+  .best-line{margin:18px 0 0;font-size:12.5px;color:#94a3b8;font-weight:700}
+  .best-line b{color:#fbbf24}
+
+  /* ---------- LOADING / ERROR ---------- */
+  #screenLoading{gap:4px}
+  .loader{
+    width:56px;height:56px;border-radius:50%;
+    border:4px solid rgba(94,234,212,.18);border-top-color:#34d399;
+    animation:spin .9s linear infinite;margin-bottom:20px;
+  }
+  @keyframes spin{to{transform:rotate(360deg)}}
+  #screenLoading h2,#screenError h2{margin:0;font-size:20px;font-weight:900}
+  #loadSub{margin-top:8px}
+  .err-ico{font-size:56px;line-height:1;margin-bottom:14px}
+
+  /* ---------- END ---------- */
+  .end{gap:0}
+  .trophy{font-size:56px;line-height:1;animation:trophyIn .6s cubic-bezier(.2,1.6,.4,1)}
+  @keyframes trophyIn{0%{transform:scale(.3) rotate(-14deg);opacity:0}100%{transform:scale(1);opacity:1}}
+  #screenEnd h2{margin:10px 0 2px;font-size:24px;font-weight:900;letter-spacing:-.3px}
+  .rank{
+    margin:4px 0 14px;font-size:13px;font-weight:900;color:#5eead4;
+    background:rgba(16,185,129,.14);border:1px solid rgba(94,234,212,.28);
+    padding:6px 14px;border-radius:999px;
+  }
+  .final-score{display:flex;flex-direction:column;align-items:center;line-height:1}
+  #finalScore{
+    font-size:clamp(58px,18vw,84px);font-weight:900;letter-spacing:-3px;
+    font-variant-numeric:tabular-nums;
+    background:linear-gradient(135deg,#fff,#a7f3d0 60%,#34d399);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+    filter:drop-shadow(0 12px 30px rgba(52,211,153,.28));
+  }
+  .final-score small{font-size:11px;font-weight:900;letter-spacing:4px;color:#64748b;margin-top:2px}
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;width:100%;max-width:400px;margin:20px 0 4px}
+  .stats div{
+    background:rgba(148,163,184,.08);border:1px solid var(--line);border-radius:14px;
+    padding:11px 6px;display:flex;flex-direction:column;gap:4px;align-items:center;
+  }
+  .stats b{font-size:17px;font-weight:900;color:#e2e8f0;font-variant-numeric:tabular-nums}
+  .stats span{font-size:9.5px;font-weight:800;letter-spacing:.4px;color:#94a3b8}
+  .fact{
+    max-width:400px;margin:14px 0 20px;font-size:12px;line-height:1.5;color:#a7f3d0;
+    background:rgba(16,185,129,.07);border:1px dashed rgba(94,234,212,.28);
+    border-radius:14px;padding:10px 14px;
+  }
+  #screenEnd .btn{width:100%;max-width:350px}
+  #btnHome{margin-top:9px}
+
+  /* ---------- TOAST ---------- */
+  #toast{
+    position:fixed;left:50%;top:calc(118px + env(safe-area-inset-top));
+    transform:translate(-50%,-8px);z-index:70;max-width:90vw;
+    background:rgba(15,23,42,.94);border:1px solid rgba(148,163,184,.28);
+    color:#e2e8f0;font-size:12.5px;font-weight:800;line-height:1.35;
+    padding:10px 17px;border-radius:999px;text-align:center;
+    opacity:0;pointer-events:none;transition:.25s ease;
+    box-shadow:0 14px 34px rgba(0,0,0,.45);
+  }
+  #toast.show{opacity:1;transform:translate(-50%,0)}
+
+  @media (max-height:640px){
+    .logo{font-size:clamp(38px,12vw,56px)}
+    .lead{font-size:13px;margin:8px auto 16px}
+    .howto{display:none}
+    .btn.big{font-size:16px;padding:15px 20px}
+    #zone{height:clamp(96px,16vh,130px)}
+  }
+  @media (prefers-reduced-motion:reduce){
+    #zone.flash{animation:none}
+    .trophy{animation:none}
+  }
+</style>
+</head>
+<body>
+
+<div id="stage" class="novideo">
+  <div id="bgFallback" aria-hidden="true"></div>
+  <video id="cam" playsinline autoplay muted></video>
+  <div id="vignette" aria-hidden="true"></div>
+  <canvas id="fx" aria-hidden="true"></canvas>
+
+  <div id="zone" aria-hidden="true">
+    <div class="zone-top">
+      <span class="zone-ico">♻️</span>
+      <span>ATIK ALANI</span>
+      <span class="zone-plus">+10</span>
+    </div>
+    <div class="zone-sub">Nesneyi yeşil alana getir</div>
+    <div class="zone-track"><i id="zoneBar"></i></div>
+  </div>
+
+  <header id="hud">
+    <div class="hud-left">
+      <div class="stat-card score-card">
+        <span class="stat-label">PUAN</span>
+        <span id="scoreVal">0</span>
+      </div>
+      <div class="stat-card mini"><b id="itemsVal">0</b> nesne</div>
+    </div>
+    <div class="hud-right">
+      <div id="timerPill" class="stat-card timer-pill">⏱ <span id="timeVal">01:30</span></div>
+      <div class="stat-card mini model-chip">🧠 MediaPipe</div>
+    </div>
+  </header>
+
+  <div id="detStatus">🔍 Nesne aranıyor…</div>
+
+  <!-- ============ START ============ -->
+  <section id="screenStart" class="screen">
+    <div class="screen-inner">
+      <div class="eyebrow">🧠 MediaPipe · Gerçek nesne tanıma</div>
+      <h1 class="logo"><span>ÇÖP</span><span>AVCISI</span></h1>
+      <p class="lead">
+        Kameranı çevrendeki nesnelere doğrult. Nesnenin etrafı çizilir;
+        onu <strong>yeşil alana</strong> getirdiğinde <strong>nesne başına +10 puan</strong> kazanırsın.
+      </p>
+      <button id="btnStart" class="btn primary big" type="button">🚀 Kamerayı Aç ve Başla</button>
+      <p class="micro">
+        Kamera izni ve internet gerekir. Model ilk açılışta bir kez indirilir.
+      </p>
+      <p id="secureNote" class="micro hidden">Kamera için HTTPS veya localhost adresi gerekir.</p>
+
+      <div class="howto">
+        <div><span>1</span>Kamerayı aç</div>
+        <div><span>2</span>Nesneyi yeşil alana getir</div>
+        <div><span>3</span>Her nesne +10</div>
+      </div>
+
+      <div class="safety">
+        🦺 <b>Güvenlik:</b> Cam, kesici veya hijyen riski olan atıklara elle dokunma.
+        Küçük avcılar büyükleriyle oynasın. Gerçek çöp toplarken eldiven kullan.
+      </div>
+
+      <p class="best-line">🏆 En iyi skor: <b id="bestStart">0</b></p>
+    </div>
+  </section>
+
+  <!-- ============ LOADING ============ -->
+  <section id="screenLoading" class="screen hidden">
+    <div class="loader" aria-hidden="true"></div>
+    <h2 id="loadTitle">Kamera açılıyor…</h2>
+    <p id="loadSub" class="micro">Kamera iznini onayla</p>
+    <button id="btnCancel" class="btn ghost small" type="button">Vazgeç</button>
+  </section>
+
+  <!-- ============ ERROR ============ -->
+  <section id="screenError" class="screen hidden">
+    <div class="err-ico" id="errIcon">⚠️</div>
+    <h2 id="errTitle">Kamera açılamadı</h2>
+    <p id="errMsg" class="lead"></p>
+    <button id="btnRetry" class="btn primary big" type="button">🔁 Tekrar Dene</button>
+    <button id="btnErrorHome" class="btn ghost" type="button">🏠 Ana Menü</button>
+    <p class="micro">İpucu: Telefonda kamera için HTTPS veya localhost adresi gerekir.</p>
+  </section>
+
+  <!-- ============ END ============ -->
+  <section id="screenEnd" class="screen hidden">
+    <div class="screen-inner end">
+      <div class="trophy" aria-hidden="true">🏆</div>
+      <h2>Süre Doldu!</h2>
+      <div class="rank" id="rankTitle">🌱 Çöp Çırağı</div>
+      <div class="final-score">
+        <span id="finalScore">0</span>
+        <small>PUAN</small>
+      </div>
+      <div class="stats">
+        <div><b id="finalItems">0</b><span>toplanan nesne</span></div>
+        <div><b id="finalPer">10</b><span>nesne / puan</span></div>
+        <div><b id="finalBest">0</b><span>en iyi skor</span></div>
+      </div>
+      <p class="fact" id="factText"></p>
+      <button id="btnAgain" class="btn primary big" type="button">🔁 Tekrar Oyna</button>
+      <button id="btnHome" class="btn ghost" type="button">🏠 Ana Menü</button>
+    </div>
+  </section>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+</div>
+
+<noscript>
+  <div style="position:fixed;inset:0;display:grid;place-items:center;background:#05090e;color:#fff;font-family:sans-serif;text-align:center;padding:24px">
+    Bu oyun için JavaScript gerekli. Lütfen tarayıcında JavaScript'i etkinleştir.
+  </div>
+</noscript>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ============================================================
+     Sabitler
+  ============================================================ */
+  const DURATION = 90;          // tur süresi (saniye)
+  const POINTS_PER_OBJECT = 10; // nesne başına puan
+  const HOLD_TIME = 0.9;        // yeşil alanda kalma süresi (saniye)
+  const BEST_KEY = 'copAvcisiBestMediaPipe';
+
+  const MODULE_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+  const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
+  const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite';
+
+  // Oyunda puan kazandırmayacak sınıflar (insanın kendi yüzü/gövdesi sayılmasın)
+  const EXCLUDE = new Set(['person']);
+
+  // COCO sınıflarının Türkçe karşılıkları
+  const TR = {
+    'bicycle':'Bisiklet','car':'Araba','motorcycle':'Motosiklet','airplane':'Uçak','bus':'Otobüs',
+    'train':'Tren','truck':'Kamyon','boat':'Tekne','traffic light':'Trafik lambası',
+    'fire hydrant':'Yangın musluğu','stop sign':'Dur tabelası','parking meter':'Parkmetre','bench':'Bank',
+    'bird':'Kuş','cat':'Kedi','dog':'Köpek','horse':'At','sheep':'Koyun','cow':'İnek','elephant':'Fil',
+    'bear':'Ayı','zebra':'Zebra','giraffe':'Zürafa','backpack':'Sırt çantası','umbrella':'Şemsiye',
+    'handbag':'El çantası','tie':'Kravat','suitcase':'Bavul','frisbee':'Frizbi','skis':'Kayak',
+    'snowboard':'Snowboard','sports ball':'Top','kite':'Uçurtma','baseball bat':'Beyzbol sopası',
+    'baseball glove':'Beyzbol eldiveni','skateboard':'Kaykay','surfboard':'Sörf tahtası',
+    'tennis racket':'Tenis raketi','bottle':'Şişe','wine glass':'Kadeh','cup':'Bardak','fork':'Çatal',
+    'knife':'Bıçak','spoon':'Kaşık','bowl':'Kâse','banana':'Muz','apple':'Elma','sandwich':'Sandviç',
+    'orange':'Portakal','broccoli':'Brokoli','carrot':'Havuç','hot dog':'Sosisli','pizza':'Pizza',
+    'donut':'Donut','cake':'Pasta','chair':'Sandalye','couch':'Koltuk','potted plant':'Saksı bitkisi',
+    'bed':'Yatak','dining table':'Masa','toilet':'Tuvalet','tv':'Televizyon','laptop':'Dizüstü',
+    'mouse':'Fare','remote':'Kumanda','keyboard':'Klavye','cell phone':'Telefon','microwave':'Mikrodalga',
+    'oven':'Fırın','toaster':'Tost makinesi','sink':'Lavabo','refrigerator':'Buzdolabı','book':'Kitap',
+    'clock':'Saat','vase':'Vazo','scissors':'Makas','teddy bear':'Oyuncak ayı','hair drier':'Saç kurutma',
+    'toothbrush':'Diş fırçası'
+  };
+
+  /* ============================================================
+     DOM
+  ============================================================ */
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const stage = $('#stage');
+  const video = $('#cam');
+  const canvas = $('#fx');
+  const ctx = canvas.getContext('2d');
+  const zone = $('#zone');
+  const zoneBar = $('#zoneBar');
+  const scoreVal = $('#scoreVal');
+  const itemsVal = $('#itemsVal');
+  const timeVal = $('#timeVal');
+  const timerPill = $('#timerPill');
+  const detStatus = $('#detStatus');
+  const toastEl = $('#toast');
+  const screens = {
+    start: $('#screenStart'),
+    loading: $('#screenLoading'),
+    error: $('#screenError'),
+    end: $('#screenEnd')
+  };
+
+  /* ============================================================
+     Durum
+  ============================================================ */
+  const S = {
+    phase: 'idle',              // idle | loading | playing | over
+    score: 0,
+    items: 0,
+    time: DURATION,
+    timerId: 0,
+    raf: 0,
+    stream: null,
+    cameraError: '',
+    mp: null,
+    detector: null,
+    delegate: '',
+    switching: false,
+    detectErrors: 0,
+    token: 0,
+    lastInfer: 0,
+    lastTs: 0,
+    dt: 0,
+    tracks: new Map(),
+    nextId: 1,
+    lockUntil: 0,
+    activeCount: 0,
+    cw: 0,
+    ch: 0,
+    dpr: 1,
+    zonePct: -1,
+    statusText: '',
+    toastTimer: 0,
+    wakeLock: null,
+    lastErrorStage: 'camera',
+    zoneFlashTimer: 0
+  };
+
+  /* ============================================================
+     Yardımcılar
+  ============================================================ */
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const fmtTime = s => {
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+  };
+  const withTimeout = (promise, ms) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))
+  ]);
+
+  function setScreen(name) {
+    Object.values(screens).forEach(el => el.classList.add('hidden'));
+    if (name && screens[name]) screens[name].classList.remove('hidden');
+  }
+  function setLoading(title, sub) {
+    $('#loadTitle').textContent = title;
+    $('#loadSub').textContent = sub || '';
+  }
+  function showToast(msg, ms = 3200) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(S.toastTimer);
+    S.toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
+  }
+
+  /* ============================================================
+     En iyi skor
+  ============================================================ */
+  function getBest() {
+    try { return parseInt(localStorage.getItem(BEST_KEY) || '0', 10) || 0; }
+    catch (e) { return 0; }
+  }
+  function setBest(v) {
+    try { localStorage.setItem(BEST_KEY, String(v)); } catch (e) { /* gizli mod */ }
+  }
+  function updateBestLabels() {
+    const best = getBest();
+    $('#bestStart').textContent = String(best);
+  }
+
+  /* ============================================================
+     Ses
+  ============================================================ */
+  let actx = null;
+  function ensureAudio() {
+    try {
+      if (!actx) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx) actx = new Ctx();
+      }
+      if (actx && actx.state === 'suspended') actx.resume();
+    } catch (e) { /* ses yoksa oyun devam eder */ }
+  }
+  function tone(freq, dur = 0.1, type = 'sine', vol = 0.07, delay = 0) {
+    if (!actx) return;
+    try {
+      const t = actx.currentTime + delay;
+      const osc = actx.createOscillator();
+      const gain = actx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(vol, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(gain).connect(actx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.03);
+    } catch (e) { /* yoksay */ }
+  }
+
+  /* ============================================================
+     Ekran uyanık tutma
+  ============================================================ */
+  async function lockScreen() {
+    try {
+      if ('wakeLock' in navigator && !S.wakeLock) {
+        S.wakeLock = await navigator.wakeLock.request('screen');
+        S.wakeLock.addEventListener('release', () => { S.wakeLock = null; });
+      }
+    } catch (e) { /* desteklenmiyorsa yoksay */ }
+  }
+  function releaseWakeLock() {
+    try { if (S.wakeLock) { S.wakeLock.release(); S.wakeLock = null; } }
+    catch (e) { /* yoksay */ }
+  }
+
+  /* ============================================================
+     Kamera
+  ============================================================ */
+  async function ensureCamera(token) {
+    if (S.stream && S.stream.active) return true;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      S.cameraError = 'NotSupported';
+      return false;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        }
+      });
+      if (token !== S.token) {
+        stream.getTracks().forEach(t => t.stop());
+        return false;
+      }
+      S.stream = stream;
+      video.srcObject = stream;
+      try { await video.play(); } catch (e) { /* otomatik oynatma engeli */ }
+      stage.classList.remove('novideo');
+      stage.classList.add('camera');
+      resizeCanvas();
+      return true;
+    } catch (e) {
+      S.cameraError = (e && e.name) || 'Error';
+      return false;
+    }
+  }
+  function stopCamera() {
+    if (S.stream) {
+      S.stream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+      S.stream = null;
+    }
+    try { video.srcObject = null; } catch (e) {}
+    stage.classList.remove('camera');
+  }
+  function cameraErrorText(name) {
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      return 'Kamera izni verilmedi. Tarayıcı adres çubuğundaki kamera simgesinden izin verip tekrar dene.';
+    }
+    if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+      return 'Cihazda kullanılabilir bir kamera bulunamadı.';
+    }
+    if (name === 'NotReadableError') {
+      return 'Kamera başka bir uygulama tarafından kullanılıyor olabilir. Diğer uygulamaları kapatıp tekrar dene.';
+    }
+    if (name === 'NotSupported') {
+      return 'Bu tarayıcı kamera erişimini desteklemiyor. Güncel Chrome veya Safari kullan.';
+    }
+    return 'Kamera açılamadı. HTTPS/localhost adresini ve tarayıcı izinlerini kontrol edip tekrar dene.';
+  }
+
+  /* ============================================================
+     MediaPipe Object Detector
+  ============================================================ */
+  async function makeDetector(delegate) {
+    const vision = await S.mp.FilesetResolver.forVisionTasks(WASM_URL);
+    return S.mp.ObjectDetector.createFromOptions(vision, {
+      baseOptions: { modelAssetPath: MODEL_URL, delegate },
+      runningMode: 'VIDEO',
+      scoreThreshold: 0.4,
+      maxResults: 10
+    });
+  }
+
+  async function ensureDetector() {
+    if (S.detector) return S.detector;
+    if (!S.mp) S.mp = await import(MODULE_URL);
+    try {
+      S.detector = await makeDetector('GPU');
+      S.delegate = 'GPU';
+    } catch (e) {
+      S.detector = await makeDetector('CPU');
+      S.delegate = 'CPU';
+    }
+    return S.detector;
+  }
+
+  async function switchToCpu() {
+    if (S.switching || !S.mp) return;
+    S.switching = true;
+    try {
+      const old = S.detector;
+      S.detector = null;
+      const d = await makeDetector('CPU');
+      if (old && old.close) { try { old.close(); } catch (e) {} }
+      S.detector = d;
+      S.delegate = 'CPU';
+      S.detectErrors = 0;
+      showToast('GPU kullanılamadı, CPU moduna geçildi 🧠', 3000);
+    } catch (e) {
+      S.detector = null;
+    } finally {
+      S.switching = false;
+    }
+  }
+
+  /* ============================================================
+     Oyun akışı
+  ============================================================ */
+  async function startGame() {
+    const token = ++S.token;
+    ensureAudio();
+    clearInterval(S.timerId);
+    S.timerId = 0;
+    if (S.raf) { cancelAnimationFrame(S.raf); S.raf = 0; }
+    S.phase = 'loading';
+    document.body.classList.remove('is-playing');
+    setScreen('loading');
+    setLoading('Kamera açılıyor…', 'Kamera iznini onayla');
+
+    const camOk = await ensureCamera(token);
+    if (token !== S.token) return;
+    if (!camOk) {
+      showError('camera', 'Kamera açılamadı', cameraErrorText(S.cameraError));
+      return;
+    }
+
+    setLoading('Nesne tanıma hazırlanıyor…', 'MediaPipe modeli yükleniyor (ilk açılışta 5–20 sn)');
+    try {
+      await withTimeout(ensureDetector(), 60000);
+    } catch (e) {
+      if (token !== S.token) return;
+      showError('model', 'Model yüklenemedi',
+        'MediaPipe nesne tanıma modeli indirilemedi. İnternet bağlantını kontrol edip tekrar dene.');
+      return;
+    }
+    if (token !== S.token) return;
+    beginPlay();
+  }
+
+  function showError(stageName, title, msg) {
+    S.phase = 'idle';
+    S.lastErrorStage = stageName;
+    clearInterval(S.timerId);
+    S.timerId = 0;
+    if (S.raf) { cancelAnimationFrame(S.raf); S.raf = 0; }
+    document.body.classList.remove('is-playing');
+    $('#errTitle').textContent = title;
+    $('#errMsg').textContent = msg;
+    $('#errIcon').textContent = stageName === 'model' ? '🧠' : '📷';
+    setScreen('error');
+  }
+
+  function resetRound() {
+    S.score = 0;
+    S.items = 0;
+    S.time = DURATION;
+    S.tracks.clear();
+    S.nextId = 1;
+    S.lockUntil = 0;
+    S.lastInfer = 0;
+    S.lastTs = 0;
+    S.dt = 0;
+    S.activeCount = 0;
+    S.zonePct = -1;
+    S.statusText = '';
+    zone.classList.remove('scanning', 'flash');
+    zoneBar.style.width = '0%';
+    detStatus.textContent = '🔍 Nesne aranıyor…';
+    timerPill.classList.remove('danger');
+    timeVal.textContent = fmtTime(DURATION);
+    updateHud();
+    clearCanvas();
+  }
+
+  function beginPlay() {
+    resetRound();
+    S.phase = 'playing';
+    setScreen(null);
+    document.body.classList.add('is-playing');
+
+    clearInterval(S.timerId);
+    S.timerId = setInterval(tickTimer, 1000);
+    if (S.raf) cancelAnimationFrame(S.raf);
+    S.raf = requestAnimationFrame(loop);
+
+    stage.classList.toggle('novideo', !S.stream);
+    ensureAudio();
+    lockScreen();
+  }
+
+  function tickTimer() {
+    if (S.phase !== 'playing') return;
+    S.time = Math.max(0, S.time - 1);
+    timeVal.textContent = fmtTime(S.time);
+    if (S.time <= 10) {
+      timerPill.classList.add('danger');
+      tone(900, 0.05, 'square', 0.028);
+    }
+    if (S.time <= 0) endGame();
+  }
+
+  function endGame() {
+    if (S.phase === 'over') return;
+    S.phase = 'over';
+    clearInterval(S.timerId);
+    S.timerId = 0;
+    if (S.raf) { cancelAnimationFrame(S.raf); S.raf = 0; }
+    document.body.classList.remove('is-playing');
+    clearCanvas();
+    zone.classList.remove('scanning', 'flash');
+    zoneBar.style.width = '0%';
+    releaseWakeLock();
+
+    const best = Math.max(getBest(), S.score);
+    setBest(best);
+    updateBestLabels();
+
+    $('#finalScore').textContent = String(S.score);
+    $('#finalItems').textContent = String(S.items);
+    $('#finalPer').textContent = String(POINTS_PER_OBJECT);
+    $('#finalBest').textContent = String(best);
+    $('#rankTitle').textContent = rankFor(S.score);
+    $('#factText').textContent = randomFact();
+    setScreen('end');
+
+    tone(523.25, 0.16, 'sine', 0.07);
+    tone(659.25, 0.16, 'sine', 0.07, 0.14);
+    tone(783.99, 0.22, 'sine', 0.07, 0.28);
+    tone(1046.5, 0.36, 'triangle', 0.06, 0.44);
+  }
+
+  function rankFor(score) {
+    if (score >= 200) return '🏆 Efsane Toplayıcı';
+    if (score >= 100) return '🌍 Gezegen Dostu';
+    if (score >= 40) return '🦸 Mahalle Kahramanı';
+    return '🌱 Çöp Çırağı';
+  }
+
+  const FACTS = [
+    'Bir plastik şişe doğada 450 yıla kadar kalabilir. Geri dönüşüme at!',
+    'Cam atıklar doğada 4000 yıl bozulmadan kalabilir.',
+    '1 ton kâğıt geri dönüştürüldüğünde yaklaşık 17 ağaç kurtulur.',
+    'Denizlerdeki plastik atığın yaklaşık %80’i karadan geliyor.',
+    'Bir alüminyum kutunun geri dönüşümü, yenisini üretmekten %95 daha az enerji harcar.',
+    'Geri dönüşümle 1 cam kavanoz, bir saatlik ampul enerjisi kazandırır.'
+  ];
+  function randomFact() {
+    return '💡 ' + FACTS[Math.floor(Math.random() * FACTS.length)];
+  }
+
+  function goHome() {
+    S.token++;
+    S.phase = 'idle';
+    clearInterval(S.timerId);
+    S.timerId = 0;
+    if (S.raf) { cancelAnimationFrame(S.raf); S.raf = 0; }
+    clearCanvas();
+    document.body.classList.remove('is-playing');
+    zone.classList.remove('scanning', 'flash');
+    stopCamera();
+    stage.classList.remove('camera');
+    stage.classList.add('novideo');
+    releaseWakeLock();
+    updateBestLabels();
+    setScreen('start');
+  }
+
+  function restartGame() {
+    ensureAudio();
+    if (S.phase === 'over' && S.stream && S.stream.active && S.detector) {
+      beginPlay();
+    } else {
+      startGame();
+    }
+  }
+
+  /* ============================================================
+     HUD
+  ============================================================ */
+  function updateHud() {
+    scoreVal.textContent = String(S.score);
+    itemsVal.textContent = String(S.items);
+  }
+
+  function updateStatus(count) {
+    const text = count > 0 ? '👁 ' + count + ' nesne algılandı' : '🔍 Nesne aranıyor…';
+    if (text !== S.statusText) {
+      S.statusText = text;
+      detStatus.textContent = text;
+    }
+  }
+
+  function setZoneProgress(p) {
+    const pct = Math.round(clamp(p, 0, 1) * 100);
+    if (pct !== S.zonePct) {
+      S.zonePct = pct;
+      zoneBar.style.width = pct + '%';
+    }
+    zone.classList.toggle('scanning', pct > 1);
+  }
+
+  /* ============================================================
+     Ölçekleme / koordinat dönüşümü
+  ============================================================ */
+  function resizeCanvas() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    S.cw = stage.clientWidth || window.innerWidth;
+    S.ch = stage.clientHeight || window.innerHeight;
+    S.dpr = dpr;
+    canvas.width = Math.round(S.cw * dpr);
+    canvas.height = Math.round(S.ch * dpr);
+    canvas.style.width = S.cw + 'px';
+    canvas.style.height = S.ch + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function videoMap() {
+    const vw = video.videoWidth || 1280;
+    const vh = video.videoHeight || 720;
+    const s = Math.max(S.cw / vw, S.ch / vh);
+    return { s, dx: (S.cw - vw * s) / 2, dy: (S.ch - vh * s) / 2 };
+  }
+
+  function clearCanvas() {
+    if (!S.cw) return;
+    ctx.clearRect(0, 0, S.cw, S.ch);
+  }
+
+  /* ============================================================
+     Takip (tracking)
+  ============================================================ */
+  function iouBox(a, b) {
+    const x1 = Math.max(a.x, b.x);
+    const y1 = Math.max(a.y, b.y);
+    const x2 = Math.min(a.x + a.w, b.x + b.w);
+    const y2 = Math.min(a.y + a.h, b.y + b.h);
+    const iw = Math.max(0, x2 - x1);
+    const ih = Math.max(0, y2 - y1);
+    const inter = iw * ih;
+    const uni = a.w * a.h + b.w * b.h - inter;
+    return uni > 0 ? inter / uni : 0;
+  }
+  function lerpBox(a, b, t) {
+    return {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+      w: a.w + (b.w - a.w) * t,
+      h: a.h + (b.h - a.h) * t
+    };
+  }
+
+  function updateTracks(result, now) {
+    const detections = (result && result.detections) || [];
+    const list = [];
+    for (const d of detections) {
+      const cat = d.categories && d.categories[0];
+      if (!cat) continue;
+      const name = cat.categoryName;
+      if (!name || EXCLUDE.has(name)) continue;
+      if (typeof cat.score === 'number' && cat.score < 0.4) continue;
+      const b = d.boundingBox;
+      if (!b || b.width < 12 || b.height < 12) continue;
+      list.push({ cls: name, score: cat.score || 0, box: { x: b.originX, y: b.originY, w: b.width, h: b.height } });
+    }
+
+    for (const t of S.tracks.values()) t.matched = false;
+
+    const pairs = [];
+    for (const d of list) {
+      for (const t of S.tracks.values()) {
+        if (t.cls !== d.cls) continue;
+        const iou = iouBox(t.box, d.box);
+        if (iou > 0.2) pairs.push({ d, t, iou });
+      }
+    }
+    pairs.sort((a, b) => b.iou - a.iou);
+
+    const usedDets = new Set();
+    const active = [];
+    for (const p of pairs) {
+      if (p.t.matched || usedDets.has(p.d)) continue;
+      p.t.matched = true;
+      usedDets.add(p.d);
+      p.t.box = lerpBox(p.t.box, p.d.box, 0.55);
+      p.t.score = p.d.score;
+      p.t.lastSeen = now;
+      active.push(p.t);
+    }
+    for (const d of list) {
+      if (usedDets.has(d)) continue;
+      const t = {
+        id: S.nextId++,
+        cls: d.cls,
+        score: d.score,
+        box: d.box,
+        lastSeen: now,
+        progress: 0,
+        collected: false,
+        inside: false
+      };
+      S.tracks.set(t.id, t);
+      active.push(t);
+    }
+    for (const [id, t] of S.tracks) {
+      if (now - t.lastSeen > 650) S.tracks.delete(id);
+    }
+
+    const map = videoMap();
+    const zr = zone.getBoundingClientRect();
+    const pad = 8;
+    let maxP = 0;
+
+    for (const t of active) {
+      const cx = map.dx + (t.box.x + t.box.w / 2) * map.s;
+      const cy = map.dy + (t.box.y + t.box.h / 2) * map.s;
+      const inside = cx >= zr.left - pad && cx <= zr.right + pad &&
+                     cy >= zr.top - pad && cy <= zr.bottom + pad;
+
+      t.inside = inside;
+      if (!inside) {
+        t.progress = 0;
+        t.collected = false;
+      } else if (!t.collected) {
+        t.progress += S.dt;
+        if (t.progress >= HOLD_TIME && now >= S.lockUntil) {
+          award(t, now);
+        }
+      }
+      if (t.inside && !t.collected) {
+        maxP = Math.max(maxP, Math.min(1, t.progress / HOLD_TIME));
+      }
+    }
+
+    setZoneProgress(maxP);
+    updateStatus(active.length);
+    S.activeCount = active.length;
+  }
+
+  function award(track, now) {
+    track.collected = true;
+    track.progress = 0;
+    S.lockUntil = now + 650;
+    S.score += POINTS_PER_OBJECT;
+    S.items += 1;
+    updateHud();
+
+    zone.classList.remove('flash');
+    void zone.offsetWidth;
+    zone.classList.add('flash');
+    clearTimeout(S.zoneFlashTimer);
+    S.zoneFlashTimer = setTimeout(() => zone.classList.remove('flash'), 600);
+
+    plusAtZone(track.cls);
+    tone(660, 0.1, 'triangle', 0.075);
+    tone(990, 0.09, 'sine', 0.05, 0.06);
+    if (navigator.vibrate) {
+      try { navigator.vibrate(22); } catch (e) {}
+    }
+  }
+
+  function plusAtZone(cls) {
+    const r = zone.getBoundingClientRect();
+    const el = document.createElement('span');
+    el.className = 'float-score';
+    el.innerHTML = '+10<small>' + (TR[cls] || cls) + '</small>';
+    el.style.left = (r.left + r.width / 2) + 'px';
+    el.style.top = (r.top + r.height / 2) + 'px';
+    document.body.appendChild(el);
+    try {
+      const anim = el.animate([
+        { transform: 'translate(-50%,-50%) scale(.7)', opacity: 0 },
+        { transform: 'translate(-50%,-120%) scale(1.12)', opacity: 1, offset: 0.22 },
+        { transform: 'translate(-50%,-240%) scale(1)', opacity: 0 }
+      ], { duration: 900, easing: 'ease-out' });
+      anim.onfinish = () => el.remove();
+      anim.oncancel = () => el.remove();
+    } catch (e) {
+      el.remove();
+    }
+  }
+
+  /* ============================================================
+     Ana döngü
+  ============================================================ */
+  function loop(now) {
+    if (S.phase !== 'playing') { S.raf = 0; return; }
+
+    if (S.detector) {
+      if (!S.lastInfer) S.lastInfer = now;
+      if (now - S.lastInfer >= 85) {
+        S.dt = clamp((now - S.lastInfer) / 1000, 0.02, 0.25);
+        S.lastInfer = now;
+        runDetection(now);
+      }
+    }
+
+    draw(now);
+    S.raf = requestAnimationFrame(loop);
+  }
+
+  function runDetection(now) {
+    if (!S.detector || video.readyState < 2 || !video.videoWidth) return;
+    try {
+      S.lastTs = Math.max(S.lastTs + 1, now);
+      const result = S.detector.detectForVideo(video, S.lastTs);
+      S.detectErrors = 0;
+      updateTracks(result, now);
+    } catch (e) {
+      S.detectErrors += 1;
+      if (S.detectErrors === 5) switchToCpu();
+    }
+  }
+
+  /* ============================================================
+     Çizim
+  ============================================================ */
+  function pathRoundRect(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(x, y, w, h, r);
+      return;
+    }
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function draw(now) {
+    if (!S.cw) resizeCanvas();
+    ctx.clearRect(0, 0, S.cw, S.ch);
+    if (S.phase !== 'playing') return;
+
+    for (const t of S.tracks.values()) {
+      if (now - t.lastSeen > 320) continue;
+      drawTrack(t);
+    }
+  }
+
+  function drawTrack(t) {
+    const map = videoMap();
+    const x = map.dx + t.box.x * map.s;
+    const y = map.dy + t.box.y * map.s;
+    const w = t.box.w * map.s;
+    const h = t.box.h * map.s;
+    if (w < 10 || h < 10) return;
+
+    const active = t.inside && !t.collected;
+    const color = t.collected ? 'rgba(148,163,184,.6)' : active ? '#4ade80' : 'rgba(255,255,255,.92)';
+
+    ctx.save();
+    ctx.fillStyle = active ? 'rgba(74,222,128,.14)' : 'rgba(255,255,255,.055)';
+    pathRoundRect(x, y, w, h, 16);
+    ctx.fill();
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = active ? 4 : 2.5;
+    ctx.shadowColor = active ? 'rgba(74,222,128,.85)' : 'rgba(0,0,0,.45)';
+    ctx.shadowBlur = active ? 20 : 8;
+    if (t.collected) ctx.setLineDash([9, 7]);
+    pathRoundRect(x, y, w, h, 16);
+    ctx.stroke();
+    ctx.restore();
+
+    if (!t.collected) {
+      drawCorners(x, y, w, h, active ? '#d9f99d' : 'rgba(255,255,255,.95)', active ? 5 : 3);
+    }
+
+    if (!t.collected && t.progress > 0) {
+      const p = clamp(t.progress / HOLD_TIME, 0, 1);
+      ctx.save();
+      ctx.fillStyle = 'rgba(3,20,14,.55)';
+      pathRoundRect(x, y + h + 7, w, 5, 3);
+      ctx.fill();
+      ctx.fillStyle = '#4ade80';
+      pathRoundRect(x, y + h + 7, Math.max(3, w * p), 5, 3);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const label = (TR[t.cls] || t.cls) + (t.collected ? '  ✓' : '  +' + POINTS_PER_OBJECT);
+    drawLabel(x, y, label, active, t.collected);
+  }
+
+  function drawCorners(x, y, w, h, color, lw) {
+    const seg = Math.min(20, w / 3.2, h / 3.2);
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x, y + seg); ctx.lineTo(x, y); ctx.lineTo(x + seg, y);
+    ctx.moveTo(x + w - seg, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + seg);
+    ctx.moveTo(x + w, y + h - seg); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w - seg, y + h);
+    ctx.moveTo(x + seg, y + h); ctx.lineTo(x, y + h); ctx.lineTo(x, y + h - seg);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawLabel(x, y, text, active, collected) {
+    ctx.save();
+    ctx.font = '800 12px ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif';
+    let label = text;
+    if (ctx.measureText(label).width > S.cw - 40) {
+      label = label.slice(0, 18) + '…';
+    }
+    const tw = ctx.measureText(label).width;
+    const padX = 9;
+    const lh = 24;
+    const bw = tw + padX * 2;
+    let bx = x;
+    let by = y - lh - 7;
+    if (by < 6) by = y + 7;
+    if (bx + bw > S.cw - 6) bx = S.cw - bw - 6;
+    if (bx < 6) bx = 6;
+
+    ctx.fillStyle = active ? '#4ade80' : 'rgba(4,18,13,.84)';
+    pathRoundRect(bx, by, bw, lh, 9);
+    ctx.fill();
+    ctx.strokeStyle = active ? 'rgba(255,255,255,.5)' : 'rgba(255,255,255,.18)';
+    ctx.lineWidth = 1;
+    pathRoundRect(bx, by, bw, lh, 9);
+    ctx.stroke();
+
+    ctx.fillStyle = active ? '#052e1b' : (collected ? '#94a3b8' : '#e6fff4');
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, bx + padX, by + lh / 2 + 0.5);
+    ctx.restore();
+  }
+
+  /* ============================================================
+     Butonlar / olaylar
+  ============================================================ */
+  $('#btnStart').addEventListener('click', () => { ensureAudio(); startGame(); });
+  $('#btnRetry').addEventListener('click', () => { ensureAudio(); startGame(); });
+  $('#btnCancel').addEventListener('click', goHome);
+  $('#btnErrorHome').addEventListener('click', goHome);
+  $('#btnAgain').addEventListener('click', restartGame);
+  $('#btnHome').addEventListener('click', goHome);
+
+  window.addEventListener('resize', resizeCanvas);
+  window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 250));
+  video.addEventListener('loadedmetadata', resizeCanvas);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      if (S.phase === 'playing' && S.timerId) {
+        clearInterval(S.timerId);
+        S.timerId = 0;
+      }
+    } else if (document.visibilityState === 'visible') {
+      if (S.phase === 'playing' && !S.timerId) {
+        S.timerId = setInterval(tickTimer, 1000);
+        lockScreen();
+        S.lastInfer = 0;
+      }
+    }
+  });
+  window.addEventListener('pagehide', releaseWakeLock);
+
+  /* ============================================================
+     Test / hata ayıklama kancası (yalnızca ?debug)
+  ============================================================ */
+  if (new URLSearchParams(location.search).has('debug')) {
+    window.__copAvcisi = {
+      state: S,
+      tick(now = performance.now()) {
+        if (S.phase !== 'playing' || !S.detector) return false;
+        S.dt = 0.12;
+        S.lastInfer = now;
+        runDetection(now);
+        draw(now);
+        return { score: S.score, items: S.items, active: S.activeCount, tracks: S.tracks.size };
+      },
+      redraw(now = performance.now()) { draw(now); }
+    };
+  }
+
+  /* ============================================================
+     Başlangıç
+  ============================================================ */
+  const secureNote = $('#secureNote');
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    secureNote.classList.remove('hidden');
+  }
+  resizeCanvas();
+  updateBestLabels();
+  setScreen('start');
+})();
+</script>
+</body>
+</html>
