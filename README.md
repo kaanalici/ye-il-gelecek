@@ -64,3 +64,6 @@ Tarayıcılar kameraya yalnızca **HTTPS** veya **localhost** üzerinden izin ve
 - MediaPipe ObjectDetector WebGL/GPU arka ucuyla modeli yükleyip çıkarım yapıyor.
 - Kamera izni yoksa anlaşılır hata ekranı ve "Tekrar Dene" akışı çalışıyor.
 - Sahte kamera akışı (canvas) ile uçtan uca test: nesne algılama → çerçeve çizimi → yeşil alanda bekleme → +10 puan.
+
+
+KAAN ALICI
